@@ -39,7 +39,7 @@ def create_app(bridge: Any) -> Any:
 
     @app.get('/api/state')
     def api_state():
-        return jsonify(bridge.state())
+        return jsonify(bridge.state(request.args.get('map_version', type=int)))
 
     @app.get('/api/planners')
     def api_planners():
@@ -61,16 +61,25 @@ def create_app(bridge: Any) -> Any:
             return jsonify({'ok': False, 'error': 'planner_id required'}), 400
         return jsonify(bridge.select_planner(planner_id))
 
+    def pose_from_body():
+        body = request.get_json(silent=True) or {}
+        return float(body['x']), float(body['y']), float(body.get('yaw', 0.0))
+
     @app.post('/api/goal')
     def api_goal():
-        body = request.get_json(silent=True) or {}
         try:
-            x = float(body['x'])
-            y = float(body['y'])
-            yaw = float(body.get('yaw', 0.0))
+            x, y, yaw = pose_from_body()
         except (KeyError, TypeError, ValueError):
             return jsonify({'ok': False, 'error': 'x, y, yaw required'}), 400
         return jsonify(bridge.set_goal(x, y, yaw))
+
+    @app.post('/api/initial_pose')
+    def api_initial_pose():
+        try:
+            x, y, yaw = pose_from_body()
+        except (KeyError, TypeError, ValueError):
+            return jsonify({'ok': False, 'error': 'x, y, yaw required'}), 400
+        return jsonify(bridge.set_initial_pose(x, y, yaw))
 
     @app.post('/api/goal/scenario')
     def api_goal_scenario():

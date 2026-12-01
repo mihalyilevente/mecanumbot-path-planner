@@ -15,6 +15,8 @@ class FakeBridge:
     def __init__(self):
         self._planner = 'Shortest'
         self._goal = None
+        self.initial_pose = None
+        self.map_version_asked = None
 
     def status(self):
         return {
@@ -31,7 +33,8 @@ class FakeBridge:
             'pose_source': 'odom',
         }
 
-    def state(self):
+    def state(self, known_map_version=None):
+        self.map_version_asked = known_map_version
         return {
             'map': None,
             'robot': {'x': 0.0, 'y': 0.0, 'yaw': 0.0},
@@ -60,6 +63,10 @@ class FakeBridge:
         self._goal = {'x': x, 'y': y, 'yaw': yaw}
         return {'ok': True, 'goal': self._goal}
 
+    def set_initial_pose(self, x, y, yaw):
+        self.initial_pose = (x, y, yaw)
+        return {'ok': True, 'pose': {'x': x, 'y': y, 'yaw': yaw}}
+
     def set_goal_from_scenario(self, scenario, pair):
         self._goal = {'x': 1.0, 'y': 0.0, 'yaw': 0.0}
         return {'ok': True, 'goal': self._goal}
@@ -75,8 +82,13 @@ class FakeBridge:
 
 
 @pytest.fixture
-def client():
-    app = create_app(FakeBridge())
+def bridge():
+    return FakeBridge()
+
+
+@pytest.fixture
+def client(bridge):
+    app = create_app(bridge)
     app.config['TESTING'] = True
     return app.test_client()
 
@@ -97,6 +109,21 @@ def test_select_goal_drive_cancel(client):
     assert client.post('/api/drive').get_json()['ok']
     assert client.post('/api/cancel').get_json()['ok']
     assert client.post('/api/compare').get_json()['ok']
+
+
+def test_initial_pose(client, bridge):
+    assert client.post(
+        '/api/initial_pose', json={'x': 1.0, 'y': -2.0, 'yaw': 0.5}
+    ).get_json()['ok']
+    assert bridge.initial_pose == (1.0, -2.0, 0.5)
+    assert client.post('/api/initial_pose', json={'x': 1.0}).status_code == 400
+
+
+def test_state_passes_known_map_version(client, bridge):
+    client.get('/api/state?map_version=3')
+    assert bridge.map_version_asked == 3
+    client.get('/api/state')
+    assert bridge.map_version_asked is None
 
 
 def test_scenarios(client):

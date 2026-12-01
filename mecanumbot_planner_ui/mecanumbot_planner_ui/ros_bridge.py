@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ament_index_python.packages import get_package_share_directory
 from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from nav2_msgs.action import ComputePathToPose, NavigateToPose
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 import rclpy
@@ -51,6 +51,7 @@ class RosBridge(Node):
         self.declare_parameter('map_topic', 'map')
         self.declare_parameter('odom_topic', '/mecanumbot/odom')
         self.declare_parameter('plan_topic', 'plan')
+        self.declare_parameter('initial_pose_topic', 'initialpose')
         self.declare_parameter('navigate_action', 'navigate_to_pose')
         self.declare_parameter('compute_path_action', 'compute_path_to_pose')
         self.declare_parameter('pose_source', 'odom')
@@ -91,6 +92,10 @@ class RosBridge(Node):
             Odometry, odom_topic, self._on_odom, odom_qos, callback_group=self._cb_group)
         self.create_subscription(
             Path, plan_topic, self._on_plan, plan_qos, callback_group=self._cb_group)
+        self._initial_pose_pub = self.create_publisher(
+            PoseWithCovarianceStamped,
+            self.get_parameter('initial_pose_topic').get_parameter_value().string_value,
+            1)
 
         self._nav_client = ActionClient(
             self, NavigateToPose, nav_action, callback_group=self._cb_group)
@@ -137,9 +142,12 @@ class RosBridge(Node):
             self._odom_pose = (pose.position.x, pose.position.y, yaw)
 
     def _on_plan(self, msg: Path) -> None:
+        # planner_server publishes every computed path here, including the ones
+        # Compare asks for. Only the plans of our own NavigateToPose goal count.
         points = [(p.pose.position.x, p.pose.position.y) for p in msg.poses]
         with self._lock:
-            self._active_path = downsample_path(points)
+            if self._nav_status in ('sending', 'active'):
+                self._active_path = downsample_path(points)
 
     # --- pose / status -------------------------------------------------
 
@@ -176,7 +184,21 @@ class RosBridge(Node):
             self._scenario_name = None
             self._pair_name = None
             self._compare_paths = {}
+            self._active_path = []
         return {'ok': True, 'goal': {'x': x, 'y': y, 'yaw': yaw}}
+
+    def set_initial_pose(self, x: float, y: float, yaw: float) -> Dict[str, Any]:
+        """Publish an AMCL initial pose, like RViz's 2D Pose Estimate."""
+        pose = self._make_pose((x, y, yaw))
+        msg = PoseWithCovarianceStamped()
+        msg.header = pose.header
+        msg.pose.pose = pose.pose
+        # RViz defaults: 0.5 m standard deviation in x/y, ~15 deg in yaw.
+        msg.pose.covariance[0] = 0.25
+        msg.pose.covariance[7] = 0.25
+        msg.pose.covariance[35] = 0.0685
+        self._initial_pose_pub.publish(msg)
+        return {'ok': True, 'pose': {'x': x, 'y': y, 'yaw': yaw}}
 
     def set_goal_from_scenario(self, scenario: str, pair_name: str) -> Dict[str, Any]:
         try:
@@ -195,6 +217,7 @@ class RosBridge(Node):
             self._scenario_name = scenario
             self._pair_name = pair_name
             self._compare_paths = {}
+            self._active_path = []
         return {
             'ok': True,
             'start': {'x': start[0], 'y': start[1], 'yaw': start[2]},
@@ -226,8 +249,6 @@ class RosBridge(Node):
         with self._lock:
             goal = self._goal
             planner = self._selected_planner
-            if self._nav_status == 'active':
-                return {'ok': False, 'error': 'Navigation already active'}
         if goal is None:
             return {'ok': False, 'error': 'No goal set'}
         try:
@@ -244,10 +265,14 @@ class RosBridge(Node):
         request.pose = self._make_pose(goal)
         request.behavior_tree = tree
 
+        # Check and claim in one step, so a double click sends one goal.
         with self._lock:
+            if self._nav_status in ('sending', 'active'):
+                return {'ok': False, 'error': 'Navigation already active'}
             self._nav_status = 'sending'
             self._last_error = ''
             self._compare_paths = {}
+            self._active_path = []
 
         sent = self._nav_client.send_goal_async(request)
         if not self._wait_future(sent, 10.0):
@@ -298,7 +323,9 @@ class RosBridge(Node):
         if not self._wait_future(cancel_future, 5.0):
             return {'ok': False, 'error': 'Cancel timed out'}
         with self._lock:
-            self._nav_status = 'canceling'
+            # The result callback may already have set the final status.
+            if self._nav_status == 'active':
+                self._nav_status = 'canceling'
         return {'ok': True}
 
     def compare(self) -> Dict[str, Any]:
@@ -306,6 +333,9 @@ class RosBridge(Node):
             goal = self._goal
             goal_source = self._goal_source
             scenario_start = self._scenario_start
+            navigating = self._nav_status in ('sending', 'active')
+        if navigating:
+            return {'ok': False, 'error': 'Cancel the active goal before comparing'}
         if goal is None:
             return {'ok': False, 'error': 'No goal set'}
 
@@ -378,7 +408,8 @@ class RosBridge(Node):
                 'pose_source': self.pose_source,
             }
 
-    def state(self) -> Dict[str, Any]:
+    def state(self, known_map_version: Optional[int] = None) -> Dict[str, Any]:
+        """Live state for the canvas. The map PNG is left out if the client has it."""
         pose = self.robot_pose()
         with self._lock:
             map_version = self._map_version
@@ -406,7 +437,7 @@ class RosBridge(Node):
                         info.origin.orientation.z, info.origin.orientation.w),
                 },
                 'version': map_version,
-                'png_base64': png,
+                'png_base64': None if known_map_version == map_version else png,
             }
 
         return {

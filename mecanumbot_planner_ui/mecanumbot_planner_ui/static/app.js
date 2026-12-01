@@ -5,6 +5,11 @@
   const scenarioSelect = document.getElementById('scenario-select');
   const pairSelect = document.getElementById('pair-select');
   const statusBox = document.getElementById('status-box');
+  const initialPoseButton = document.getElementById('btn-initial-pose');
+  const mapHint = document.getElementById('map-hint');
+
+  const GOAL_HINT = 'Click the map to set a goal; drag to set heading.';
+  const INITIAL_POSE_HINT = 'Click where the robot is; drag the way it faces.';
 
   let planners = [];
   let selectedPlanner = 'Shortest';
@@ -12,6 +17,7 @@
   let mapImage = null;
   let mapVersion = -1;
   let dragStart = null;
+  let settingInitialPose = false;
 
   async function getJson(url) {
     const res = await fetch(url);
@@ -107,6 +113,14 @@
       alert(result.error || 'Cancel failed');
     }
   });
+
+  function setInitialPoseMode(on) {
+    settingInitialPose = on;
+    initialPoseButton.classList.toggle('armed', on);
+    mapHint.textContent = on ? INITIAL_POSE_HINT : GOAL_HINT;
+  }
+
+  initialPoseButton.addEventListener('click', () => setInitialPoseMode(!settingInitialPose));
 
   function worldToCanvas(map, x, y) {
     const origin = map.origin;
@@ -237,19 +251,20 @@
     if (Math.hypot(dx, dy) > 0.05) {
       yaw = Math.atan2(dy, dx);
     }
-    // Press point is the goal; drag only sets heading (same as RViz 2D Goal Pose).
-    const goalX = dragStart.x;
-    const goalY = dragStart.y;
+    // Press point is the pose; drag only sets heading (same as RViz 2D Goal Pose).
+    const pose = { x: dragStart.x, y: dragStart.y, yaw };
     dragStart = null;
-    await postJson('/api/goal', { x: goalX, y: goalY, yaw });
+    if (settingInitialPose) {
+      setInitialPoseMode(false);
+      await postJson('/api/initial_pose', pose);
+    } else {
+      await postJson('/api/goal', pose);
+    }
   });
 
   async function pollState() {
     try {
-      latestState = await getJson('/api/state');
-      if (latestState.selected_planner) {
-        // keep local selection in sync if server changed
-      }
+      latestState = await getJson(`/api/state?map_version=${mapVersion}`);
       maybeUpdateMapImage(latestState.map);
       draw();
     } catch (err) {
@@ -260,8 +275,11 @@
   async function pollStatus() {
     try {
       const status = await getJson('/api/status');
-      selectedPlanner = status.selected_planner || selectedPlanner;
-      renderPlanners();
+      // Re-render only on change: rebuilding the radios under the cursor eats clicks.
+      if (status.selected_planner && status.selected_planner !== selectedPlanner) {
+        selectedPlanner = status.selected_planner;
+        renderPlanners();
+      }
       statusBox.textContent = [
         `planner: ${status.selected_planner}`,
         `nav: ${status.nav_status}`,

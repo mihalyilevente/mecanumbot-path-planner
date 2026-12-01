@@ -20,6 +20,7 @@ Open <http://localhost:8090>.
 | --- | --- |
 | Criteria radios | Shortest / Safest / Smoothest / Combined / NavFn |
 | Map click-drag | Sets goal pose (press = position, drag = yaw) |
+| Set initial pose | Next click-drag publishes `/initialpose` for AMCL instead of a goal |
 | Scenario + Load | Fills start/goal from `mecanumbot_sim_env` scenario YAML |
 | Compare all | `ComputePathToPose` for every planner, coloured overlays |
 | Drive | `NavigateToPose` with `navigate_to_pose_<planner>.xml` |
@@ -38,6 +39,7 @@ Defaults are in `config/ui_params.yaml` (Docker sim / `localization:=none`):
 | `map_topic` | `map` |
 | `odom_topic` | `/mecanumbot/odom` |
 | `plan_topic` | `plan` |
+| `initial_pose_topic` | `initialpose` |
 | `navigate_action` | `navigate_to_pose` |
 | `compute_path_action` | `compute_path_to_pose` |
 | `pose_source` | `odom` (use `tf` with AMCL on the real robot) |
@@ -49,9 +51,11 @@ policy as `mecanumbot_web`).
 
 ## Lab / Orin notes
 
-Use the same `ROS_DOMAIN_ID` / RMW as the robot. Override topic and action names
-if the live stack differs, and set `pose_source:=tf` when AMCL is running.
-Initial pose is still set with RViz / `/initialpose` in v1.
+On the robot the UI runs on the Orin itself (`robot/start_ui.sh`, with
+`use_sim_time:=false pose_source:=tf`) and is opened from a laptop browser; see
+[robot/README.md](../robot/README.md). Set the AMCL initial pose with the
+**Set initial pose** button. Compare is refused while a goal is active, and the
+thick active path only shows plans of the UI's own NavigateToPose goal.
 
 ## Tests
 
