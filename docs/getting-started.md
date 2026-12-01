@@ -275,6 +275,10 @@ whatever the planner, see section 6.)
 - An energy/time criterion and per-path metric reporting (from the task page)
   are not implemented yet.
 
+**On the real robot** in the AI lab, the planners, the UI and the recorder
+(`drive_scenarios AI_dept --real`) run on the robot itself. Steps are in
+[robot/README.md](../robot/README.md).
+
 ## 9. Shutting down
 
 ```bash
