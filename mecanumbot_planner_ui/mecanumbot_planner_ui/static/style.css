@@ -157,6 +157,15 @@ button.secondary {
   margin-top: 0.25rem;
 }
 
+.btn-row + button.secondary {
+  margin-top: 0.45rem;
+}
+
+button.armed {
+  border-color: var(--focus);
+  color: var(--focus);
+}
+
 .hint {
   margin: 0.55rem 0 0;
   font-size: 0.8rem;
