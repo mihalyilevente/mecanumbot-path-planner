@@ -5,6 +5,10 @@ planner the robot is put on the start pose, NavigateToPose is sent with that
 planner's behavior tree, and the planned path, the driven path and the
 velocities are recorded in simulation time.
 
+With --real it runs on the robot instead (robot/README.md): the robot drives
+itself to each start pose with its default tree, time is the wall clock, and
+the driven path is AMCL's map -> base_link rather than odometry, which drifts.
+
 Output goes to results/drive_<map>_<timestamp>/:
   summary.csv         one row per run: success, time, planned/driven length, ...
   runs/<pair>_<planner>.csv
@@ -15,6 +19,7 @@ Output goes to results/drive_<map>_<timestamp>/:
 
     ros2 run mecanumbot_sim_env drive_scenarios test_slalom
     ros2 run mecanumbot_sim_env drive_scenarios AI_dept --planners Shortest Safest --only wp1_to_wp3
+    ros2 run mecanumbot_sim_env drive_scenarios AI_dept --real --step
 """
 
 import argparse
@@ -35,6 +40,8 @@ import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.parameter import Parameter
+from rclpy.time import Time
+import tf2_ros
 
 from mecanumbot_sim_env import path_image
 from mecanumbot_sim_env.plan_scenarios import (
@@ -72,9 +79,14 @@ def teleport(x, y, yaw):
 
 class Driver(Node):
 
-    def __init__(self):
+    def __init__(self, real=False, base_frame='mecanumbot/base_link'):
         super().__init__('drive_scenarios',
-                         parameter_overrides=[Parameter('use_sim_time', value=True)])
+                         parameter_overrides=[Parameter('use_sim_time', value=not real)])
+        self.real = real
+        self.base_frame = base_frame
+        if real:
+            self.tf_buffer = tf2_ros.Buffer()
+            self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
         self.client = ActionClient(self, NavigateToPose, 'navigate_to_pose')
         self.clear_clients = [
             self.create_client(ClearEntireCostmap, name) for name in (
@@ -89,17 +101,34 @@ class Driver(Node):
         self.recording = None
         self.plans = []
 
+    def pose_of(self, odom):
+        """Robot pose (x, y, yaw) in the map frame, or None if it is not known yet."""
+        if not self.real:
+            # map and odom coincide in the simulation (localization:=none).
+            pose = odom.pose.pose
+            return pose.position.x, pose.position.y, yaw_of(pose.orientation)
+        try:
+            transform = self.tf_buffer.lookup_transform('map', self.base_frame, Time())
+        except tf2_ros.TransformException:
+            return None
+        t = transform.transform
+        return t.translation.x, t.translation.y, yaw_of(t.rotation)
+
     def on_odom(self, msg):
         self.odom = msg
-        if self.recording is not None:
-            stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-            pose, twist = msg.pose.pose, msg.twist.twist
-            self.recording.append([
-                round(stamp, 3), round(pose.position.x, 4), round(pose.position.y, 4),
-                round(yaw_of(pose.orientation), 4),
-                round(twist.linear.x, 4), round(twist.linear.y, 4), round(twist.angular.z, 4),
-                round(self.cmd.linear.x, 4), round(self.cmd.linear.y, 4), round(self.cmd.angular.z, 4),
-            ])
+        if self.recording is None:
+            return
+        pose = self.pose_of(msg)
+        if pose is None:
+            return
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        x, y, yaw = pose
+        twist = msg.twist.twist
+        self.recording.append([
+            round(stamp, 3), round(x, 4), round(y, 4), round(yaw, 4),
+            round(twist.linear.x, 4), round(twist.linear.y, 4), round(twist.angular.z, 4),
+            round(self.cmd.linear.x, 4), round(self.cmd.linear.y, 4), round(self.cmd.angular.z, 4),
+        ])
 
     def on_cmd(self, msg):
         self.cmd = msg
@@ -115,42 +144,28 @@ class Driver(Node):
 
     def wait_until_ready(self, timeout):
         if not self.client.wait_for_server(timeout_sec=timeout):
-            raise RuntimeError('navigate_to_pose is not available; is sim.launch.py running?')
+            raise RuntimeError('navigate_to_pose is not available; is Nav2 running?')
         deadline = time.monotonic() + timeout
         while self.odom is None and time.monotonic() < deadline:
             rclpy.spin_once(self, timeout_sec=0.2)
         if self.odom is None:
             raise RuntimeError('No odometry on /mecanumbot/odom')
+        while self.pose_of(self.odom) is None and time.monotonic() < deadline:
+            rclpy.spin_once(self, timeout_sec=0.2)
+        if self.pose_of(self.odom) is None:
+            raise RuntimeError(f'No map -> {self.base_frame} transform; '
+                               'is AMCL running and the initial pose set?')
 
-    def reset_to(self, start):
-        teleport(*start)
-        pose = PoseWithCovarianceStamped()
-        pose.header.frame_id = 'map'
-        pose.pose.pose = make_pose(start, 'map').pose
-        pose.pose.covariance[0] = pose.pose.covariance[7] = 0.01
-        pose.pose.covariance[35] = 0.01
-        self.initial_pose.publish(pose)  # only matters with localization:=amcl
-        self.spin_for(1.0)
-        for client in self.clear_clients:
-            if client.wait_for_service(timeout_sec=2.0):
-                rclpy.spin_until_future_complete(
-                    self, client.call_async(ClearEntireCostmap.Request()), timeout_sec=2.0)
-        self.spin_for(1.0)
-
-    def drive(self, start, goal, tree, timeout):
-        """Drive one run; returns (status, trajectory rows, plans)."""
-        self.reset_to(start)
+    def navigate(self, target, tree, timeout):
+        """Send one NavigateToPose goal and wait for it; returns the goal status."""
         request = NavigateToPose.Goal()
-        request.pose = make_pose(goal, 'map')
+        request.pose = make_pose(target, 'map')
         request.behavior_tree = tree
-
-        self.recording, self.plans = [], []
         sent = self.client.send_goal_async(request)
         rclpy.spin_until_future_complete(self, sent, timeout_sec=10.0)
         handle = sent.result()
         if handle is None or not handle.accepted:
-            self.recording = None
-            return GoalStatus.STATUS_ABORTED, [], []
+            return GoalStatus.STATUS_ABORTED
 
         done = handle.get_result_async()
         started = self.get_clock().now()
@@ -161,9 +176,39 @@ class Driver(Node):
                 rclpy.spin_until_future_complete(self, cancel, timeout_sec=5.0)
                 break
         self.spin_for(0.5)
+        return done.result().status if done.done() else GoalStatus.STATUS_CANCELED
+
+    def reset_to(self, start, timeout):
+        """Get the robot onto the start pose; False if that did not work."""
+        if self.real:
+            # No teleport on the robot. An empty tree means the robot's default one.
+            if self.navigate(start, '', timeout) != GoalStatus.STATUS_SUCCEEDED:
+                print('  could not reach the start pose, skipping this run', flush=True)
+                return False
+        else:
+            teleport(*start)
+            pose = PoseWithCovarianceStamped()
+            pose.header.frame_id = 'map'
+            pose.pose.pose = make_pose(start, 'map').pose
+            pose.pose.covariance[0] = pose.pose.covariance[7] = 0.01
+            pose.pose.covariance[35] = 0.01
+            self.initial_pose.publish(pose)  # only matters with localization:=amcl
+            self.spin_for(1.0)
+        for client in self.clear_clients:
+            if client.wait_for_service(timeout_sec=2.0):
+                rclpy.spin_until_future_complete(
+                    self, client.call_async(ClearEntireCostmap.Request()), timeout_sec=2.0)
+        self.spin_for(1.0)
+        return True
+
+    def drive(self, start, goal, tree, timeout):
+        """Drive one run; returns (status, trajectory rows, plans)."""
+        if not self.reset_to(start, timeout):
+            return GoalStatus.STATUS_ABORTED, [], []
+        self.recording, self.plans = [], []
+        status = self.navigate(goal, tree, timeout)
         rows, plans = self.recording, self.plans
         self.recording = None
-        status = done.result().status if done.done() else GoalStatus.STATUS_CANCELED
         return status, rows, plans
 
 
@@ -201,8 +246,15 @@ def main():
     parser.add_argument('--only', nargs='+', help='Run only these pair names')
     parser.add_argument('--out', default='results', help='Parent directory for the output folder')
     parser.add_argument('--timeout', type=float, default=180.0,
-                        help='Simulated seconds allowed per run before it is cancelled')
+                        help='Seconds allowed per run before it is cancelled '
+                             '(simulated time unless --real)')
     parser.add_argument('--no-images', action='store_true', help='Skip the PNG overlays')
+    parser.add_argument('--real', action='store_true',
+                        help='Run on the real robot: drive to each start, wall clock, AMCL pose')
+    parser.add_argument('--base-frame', default='mecanumbot/base_link',
+                        help='Robot frame looked up in map with --real')
+    parser.add_argument('--step', action='store_true',
+                        help='Wait for Enter before each run')
     args = parser.parse_args()
 
     scenarios = load_scenarios(args.scenarios)
@@ -211,11 +263,12 @@ def main():
         parser.error('no matching pairs')
     trees = os.path.join(get_package_share_directory(PACKAGE), 'behavior_trees')
 
-    out_dir = os.path.join(args.out, f"drive_{scenarios['map']}_{time.strftime('%Y%m%d_%H%M%S')}")
+    kind = 'real' if args.real else 'drive'
+    out_dir = os.path.join(args.out, f"{kind}_{scenarios['map']}_{time.strftime('%Y%m%d_%H%M%S')}")
     os.makedirs(os.path.join(out_dir, 'runs'), exist_ok=True)
 
     rclpy.init()
-    driver = Driver()
+    driver = Driver(real=args.real, base_frame=args.base_frame)
     summary, paths = [], {}
     try:
         driver.wait_until_ready(30.0)
@@ -223,6 +276,8 @@ def main():
             paths[pair['name']] = {}
             for planner in args.planners:
                 tree = os.path.join(trees, f'navigate_to_pose_{planner.lower()}.xml')
+                if args.step:
+                    input(f"{pair['name']} / {planner}: Enter to start, Ctrl+C to stop ")
                 print(f"{pair['name']} / {planner} ...", flush=True)
                 status, rows, plans = driver.drive(pair['start'], pair['goal'], tree, args.timeout)
                 row, planned, driven = summarize(pair, planner, status, rows, plans)
