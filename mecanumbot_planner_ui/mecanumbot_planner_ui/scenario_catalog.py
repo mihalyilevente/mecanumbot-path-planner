@@ -44,3 +44,35 @@ def find_pair(scenario: Dict[str, Any], pair_name: str) -> Optional[Dict[str, An
         if pair.get('name') == pair_name:
             return pair
     return None
+
+
+def map_name_from_yaml(yaml_filename: str) -> Optional[str]:
+    """Map name from map_server's yaml_filename: the file name without .yaml."""
+    name = os.path.basename((yaml_filename or '').strip())
+    if name.endswith('.yaml'):
+        name = name[:-5]
+    return name or None
+
+
+def _map_of(scenarios_dir: str, name: str) -> Optional[str]:
+    """The map a route set was made for: its `map` field, else its file name."""
+    try:
+        return str(load_scenario(scenarios_dir, name).get('map') or name)
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+
+
+def route_sets_for_map(scenarios_dir: str, map_name: Optional[str]) -> Dict[str, Any]:
+    """Route sets to offer while `map_name` is running.
+
+    If route sets were made for the running map, only those are offered, so a
+    set for another room cannot be picked by mistake. If the map is unknown, or
+    no set was made for it, every set is offered and `matched` is False.
+    """
+    names = list_scenarios(scenarios_dir)
+    matching = [n for n in names if map_name and _map_of(scenarios_dir, n) == map_name]
+    return {
+        'scenarios': matching or names,
+        'map': map_name,
+        'matched': bool(matching),
+    }

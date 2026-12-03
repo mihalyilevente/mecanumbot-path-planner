@@ -21,7 +21,7 @@ Open <http://localhost:8090>.
 | Criteria radios | Shortest / Safest / Smoothest / Combined / NavFn |
 | Map click-drag | Sets goal pose (press = position, drag = yaw) |
 | Set initial pose | Next click-drag publishes `/initialpose` for AMCL instead of a goal |
-| Scenario + Load | Fills start/goal from `mecanumbot_sim_env` scenario YAML |
+| Route set + Route + Load | Fills start/goal from `mecanumbot_sim_env` scenario YAML. Only the sets made for the running map are offered (see below). Load does not move the robot |
 | Compare all | `ComputePathToPose` for every planner, coloured overlays |
 | Drive | `NavigateToPose` with `navigate_to_pose_<planner>.xml` |
 | Cancel | Cancels the active NavigateToPose goal |
@@ -45,6 +45,16 @@ Defaults are in `config/ui_params.yaml` (Docker sim / `localization:=none`):
 | `pose_source` | `odom` (use `tf` with AMCL on the real robot) |
 | `map_frame` / `base_frame` | `map` / `mecanumbot/base_link` |
 | `behavior_trees_dir` / `scenarios_dir` | `mecanumbot_sim_env` share paths |
+| `map_name` | `auto`: the running map's name, from `map_server`'s `yaml_filename` (also a launch argument) |
+| `map_server_node` | `map_server` |
+
+The UI can't switch the map: the map, Gazebo's walls and the robot's pose all
+come from the simulation or robot launch. It offers only the route sets whose
+`map:` field matches the running map, and Load refuses a set for another map.
+If the map is not known, or no route set was made for it, every set is offered
+and the hint under the button says so. If `map_server`'s file has a different
+name from the route set (for example on another robot), pass the name:
+`ros2 launch mecanumbot_planner_ui ui.launch.py map_name:=AI_dept`.
 
 Compose binds `127.0.0.1:8090` (no login; LAN exposure is intentional risk, same
 policy as `mecanumbot_web`).
