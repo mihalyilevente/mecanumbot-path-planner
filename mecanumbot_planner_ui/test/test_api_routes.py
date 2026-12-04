@@ -45,8 +45,8 @@ class FakeBridge:
             'planners': planner_list(),
         }
 
-    def scenarios(self):
-        return ['demo']
+    def route_sets(self):
+        return {'scenarios': ['demo'], 'map': 'demo', 'matched': True}
 
     def scenario_detail(self, name):
         return {
@@ -127,7 +127,8 @@ def test_state_passes_known_map_version(client, bridge):
 
 
 def test_scenarios(client):
-    assert client.get('/api/scenarios').get_json()['scenarios'] == ['demo']
+    routes = client.get('/api/scenarios').get_json()
+    assert routes == {'scenarios': ['demo'], 'map': 'demo', 'matched': True}
     detail = client.get('/api/scenarios/demo').get_json()
     assert detail['ok']
     assert detail['pairs'][0]['name'] == 'a_to_b'

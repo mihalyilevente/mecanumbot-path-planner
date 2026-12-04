@@ -47,7 +47,8 @@ def create_app(bridge: Any) -> Any:
 
     @app.get('/api/scenarios')
     def api_scenarios():
-        return jsonify({'scenarios': bridge.scenarios()})
+        # {'scenarios': [...], 'map': running map or None, 'matched': bool}
+        return jsonify(bridge.route_sets())
 
     @app.get('/api/scenarios/<name>')
     def api_scenario_detail(name: str):

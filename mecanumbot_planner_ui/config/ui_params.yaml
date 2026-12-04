@@ -15,3 +15,8 @@ planner_ui:
     # Empty strings resolve to mecanumbot_sim_env share paths at startup.
     behavior_trees_dir: ""
     scenarios_dir: ""
+    # Route sets offered in the UI are those made for the running map.
+    # auto: read the map file name from map_server's yaml_filename.
+    # Set a name (for example AI_dept) if map_server's file has another name.
+    map_name: "auto"
+    map_server_node: "map_server"

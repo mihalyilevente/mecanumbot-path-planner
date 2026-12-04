@@ -7,6 +7,7 @@
   const statusBox = document.getElementById('status-box');
   const initialPoseButton = document.getElementById('btn-initial-pose');
   const mapHint = document.getElementById('map-hint');
+  const routesHint = document.getElementById('routes-hint');
 
   const GOAL_HINT = 'Click the map to set a goal; drag to set heading.';
   const INITIAL_POSE_HINT = 'Click where the robot is; drag the way it faces.';
@@ -53,17 +54,30 @@
     });
   }
 
+  // The server offers only the route sets made for the running map when it
+  // knows that map, and all of them otherwise.
   async function loadScenarios() {
     const data = await getJson('/api/scenarios');
+    const names = data.scenarios || [];
     scenarioSelect.innerHTML = '';
-    (data.scenarios || []).forEach((name) => {
+    names.forEach((name) => {
       const opt = document.createElement('option');
       opt.value = name;
       opt.textContent = name;
       scenarioSelect.appendChild(opt);
     });
-    if (data.scenarios && data.scenarios.length) {
-      await loadPairs(data.scenarios[0]);
+    if (data.matched) {
+      routesHint.textContent = `Routes for the running map (${data.map}).`;
+    } else if (data.map) {
+      routesHint.textContent =
+        `No route set for the running map (${data.map}). Pick the set made for it.`;
+    } else {
+      routesHint.textContent =
+        'Running map not known yet. Pick the set with the name of the map you launched.';
+    }
+    pairSelect.innerHTML = '';
+    if (names.length) {
+      await loadPairs(names[0]);
     }
   }
 
@@ -212,6 +226,8 @@
     if (!map || !map.png_base64) return;
     if (map.version === mapVersion && mapImage) return;
     mapVersion = map.version;
+    // A new map can be another room: offer its route sets.
+    loadScenarios();
     const img = new Image();
     img.onload = () => {
       mapImage = img;
@@ -283,7 +299,8 @@
       statusBox.textContent = [
         `planner: ${status.selected_planner}`,
         `nav: ${status.nav_status}`,
-        `map: ${status.map_ready ? 'ok' : 'waiting'}`,
+        `map: ${status.map_ready ? 'ok' : 'waiting'}` +
+          (status.map_name ? ` (${status.map_name})` : ''),
         `pose: ${status.pose_ready ? 'ok' : 'waiting'} (${status.pose_source})`,
         `navigate: ${status.navigate_ready ? 'ready' : 'down'}`,
         `compute: ${status.compute_ready ? 'ready' : 'down'}`,

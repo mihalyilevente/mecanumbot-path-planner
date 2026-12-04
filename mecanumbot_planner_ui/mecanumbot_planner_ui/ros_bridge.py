@@ -13,6 +13,7 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from nav2_msgs.action import ComputePathToPose, NavigateToPose
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
+from rcl_interfaces.srv import GetParameters
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -31,7 +32,15 @@ from mecanumbot_planner_ui.pose_math import (
     quaternion_to_yaw,
     yaw_to_quaternion,
 )
-from mecanumbot_planner_ui.scenario_catalog import find_pair, load_scenario, list_scenarios
+from mecanumbot_planner_ui.scenario_catalog import (
+    find_pair,
+    load_scenario,
+    map_name_from_yaml,
+    route_sets_for_map,
+)
+
+# How often a failed lookup of the running map's name is retried, in seconds.
+MAP_NAME_RETRY_S = 2.0
 
 
 def _default_share_subdir(subdir: str) -> str:
@@ -59,6 +68,10 @@ class RosBridge(Node):
         self.declare_parameter('base_frame', 'mecanumbot/base_link')
         self.declare_parameter('behavior_trees_dir', '')
         self.declare_parameter('scenarios_dir', '')
+        # 'auto': ask map_server which map file it loaded. Any other value is
+        # taken as the running map's name.
+        self.declare_parameter('map_name', 'auto')
+        self.declare_parameter('map_server_node', 'map_server')
 
         self.host = self.get_parameter('host').get_parameter_value().string_value
         self.port = int(self.get_parameter('port').value)
@@ -70,6 +83,15 @@ class RosBridge(Node):
         scenarios = self.get_parameter('scenarios_dir').get_parameter_value().string_value
         self.behavior_trees_dir = trees or _default_share_subdir('behavior_trees')
         self.scenarios_dir = scenarios or _default_share_subdir('scenarios')
+
+        fixed_map = self.get_parameter('map_name').get_parameter_value().string_value.strip()
+        self._fixed_map_name = None if fixed_map in ('', 'auto') else fixed_map
+        map_server = self.get_parameter(
+            'map_server_node').get_parameter_value().string_value
+        self._map_params_client = self.create_client(
+            GetParameters, f'{map_server}/get_parameters', callback_group=self._cb_group)
+        self._map_name: Optional[str] = None
+        self._map_name_checked = 0.0
 
         map_qos = QoSProfile(
             depth=1,
@@ -134,6 +156,10 @@ class RosBridge(Node):
             self._map_msg = msg
             self._map_png_b64 = b64
             self._map_version += 1
+            # A new map can come from a new launch with another map: look the
+            # name up again on the next request.
+            self._map_name = None
+            self._map_name_checked = 0.0
 
     def _on_odom(self, msg: Odometry) -> None:
         pose = msg.pose.pose
@@ -201,6 +227,12 @@ class RosBridge(Node):
         return {'ok': True, 'pose': {'x': x, 'y': y, 'yaw': yaw}}
 
     def set_goal_from_scenario(self, scenario: str, pair_name: str) -> Dict[str, Any]:
+        routes = self.route_sets()
+        if routes['matched'] and scenario not in routes['scenarios']:
+            return {
+                'ok': False,
+                'error': f"Route set {scenario} is not for the running map ({routes['map']})",
+            }
         try:
             data = load_scenario(self.scenarios_dir, scenario)
         except (OSError, ValueError) as exc:
@@ -393,8 +425,10 @@ class RosBridge(Node):
         return {'ok': True, 'paths': paths}
 
     def status(self) -> Dict[str, Any]:
+        map_name = self.running_map()  # may wait for map_server: not under the lock
         with self._lock:
             return {
+                'map_name': map_name,
                 'selected_planner': self._selected_planner,
                 'nav_status': self._nav_status,
                 'last_error': self._last_error,
@@ -458,8 +492,36 @@ class RosBridge(Node):
             'planners': planner_list(),
         }
 
-    def scenarios(self) -> List[str]:
-        return list_scenarios(self.scenarios_dir)
+    def running_map(self) -> Optional[str]:
+        """Name of the running map, or None if it is not known (yet).
+
+        The map message has no name, so it comes from map_server's
+        yaml_filename. The answer is kept until a new map arrives; a failed
+        lookup is retried at most every MAP_NAME_RETRY_S seconds.
+        """
+        if self._fixed_map_name:
+            return self._fixed_map_name
+        with self._lock:
+            if (self._map_name is not None
+                    or time.monotonic() - self._map_name_checked < MAP_NAME_RETRY_S):
+                return self._map_name
+            self._map_name_checked = time.monotonic()
+        if not self._map_params_client.service_is_ready():
+            return None
+        request = GetParameters.Request()
+        request.names = ['yaml_filename']
+        future = self._map_params_client.call_async(request)
+        if not self._wait_future(future, 1.0) or future.result() is None:
+            return None
+        values = future.result().values
+        name = map_name_from_yaml(values[0].string_value) if values else None
+        with self._lock:
+            self._map_name = name
+        return name
+
+    def route_sets(self) -> Dict[str, Any]:
+        """Route sets for the running map; see scenario_catalog.route_sets_for_map."""
+        return route_sets_for_map(self.scenarios_dir, self.running_map())
 
     def scenario_detail(self, name: str) -> Dict[str, Any]:
         try:

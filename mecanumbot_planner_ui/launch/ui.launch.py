@@ -18,6 +18,9 @@ def generate_launch_description():
         DeclareLaunchArgument('port', default_value='8090'),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument('pose_source', default_value='odom'),
+        DeclareLaunchArgument(
+            'map_name', default_value='auto',
+            description="Running map's name for the route list; 'auto' asks map_server"),
         Node(
             package='mecanumbot_planner_ui',
             executable='planner_ui',
@@ -30,6 +33,7 @@ def generate_launch_description():
                     'port': LaunchConfiguration('port'),
                     'use_sim_time': LaunchConfiguration('use_sim_time'),
                     'pose_source': LaunchConfiguration('pose_source'),
+                    'map_name': LaunchConfiguration('map_name'),
                 },
             ],
         ),
