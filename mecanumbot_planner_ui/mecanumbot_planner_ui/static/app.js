@@ -8,9 +8,18 @@
   const initialPoseButton = document.getElementById('btn-initial-pose');
   const mapHint = document.getElementById('map-hint');
   const routesHint = document.getElementById('routes-hint');
+  const weightsHint = document.getElementById('weights-hint');
+  const weightInputs = {
+    safety: document.getElementById('weight-safety'),
+    smoothness: document.getElementById('weight-smoothness'),
+  };
 
   const GOAL_HINT = 'Click the map to set a goal; drag to set heading.';
   const INITIAL_POSE_HINT = 'Click where the robot is; drag the way it faces.';
+  const WEIGHTS_HINT =
+    'Used by Combined. Path length always counts; 0 turns a criterion off, ' +
+    'both 0 gives the Shortest path.';
+  let weightsRetry = null;
 
   let planners = [];
   let selectedPlanner = 'Shortest';
@@ -53,6 +62,58 @@
       plannerList.appendChild(label);
     });
   }
+
+  // --- Combined weights (planner_server parameters) -------------------
+
+  function showWeightValues() {
+    Object.entries(weightInputs).forEach(([name, input]) => {
+      document.getElementById(`weight-${name}-value`).textContent =
+        Number(input.value).toFixed(2);
+    });
+  }
+
+  // Reads the weights planner_server has now. Retries every 3 s until
+  // planner_server answers, for example while Nav2 is still starting.
+  async function loadWeights() {
+    clearTimeout(weightsRetry);
+    let data;
+    try {
+      data = await getJson('/api/weights');
+    } catch (err) {
+      data = { ok: false, error: 'UI node not reachable' };
+    }
+    Object.entries(weightInputs).forEach(([name, input]) => {
+      input.disabled = !data.ok;
+      if (data.ok) input.value = data[name];
+    });
+    showWeightValues();
+    if (data.ok) {
+      weightsHint.textContent = WEIGHTS_HINT;
+    } else {
+      weightsHint.textContent = `Weights not available: ${data.error}. Trying again…`;
+      weightsRetry = setTimeout(loadWeights, 3000);
+    }
+  }
+
+  async function applyWeights() {
+    const body = {};
+    Object.entries(weightInputs).forEach(([name, input]) => {
+      body[name] = Number(input.value);
+    });
+    const result = await postJson('/api/weights', body);
+    if (result.ok) {
+      weightsHint.textContent =
+        'Applied. Compare all shows the new Combined path; Drive with Combined uses it.';
+    } else {
+      weightsHint.textContent = `Not applied: ${result.error}`;
+      loadWeights();
+    }
+  }
+
+  Object.values(weightInputs).forEach((input) => {
+    input.addEventListener('input', showWeightValues); // while dragging
+    input.addEventListener('change', applyWeights); // on release
+  });
 
   // The server offers only the route sets made for the running map when it
   // knows that map, and all of them otherwise.
@@ -226,8 +287,10 @@
     if (!map || !map.png_base64) return;
     if (map.version === mapVersion && mapImage) return;
     mapVersion = map.version;
-    // A new map can be another room: offer its route sets.
+    // A new map can be another room: offer its route sets. It can also be a
+    // new launch, whose planner_server starts again from its default weights.
     loadScenarios();
+    loadWeights();
     const img = new Image();
     img.onload = () => {
       mapImage = img;
@@ -319,6 +382,7 @@
     planners = data.planners || [];
     renderPlanners();
     await loadScenarios();
+    loadWeights();
     fitCanvas();
     window.addEventListener('resize', fitCanvas);
     setInterval(pollState, 200);

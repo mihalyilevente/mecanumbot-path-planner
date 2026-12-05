@@ -107,6 +107,21 @@ body {
   color: var(--muted);
 }
 
+.weight-label {
+  display: flex;
+  justify-content: space-between;
+}
+
+.weight-label output {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+input[type='range'] {
+  width: 100%;
+  accent-color: #9467bd; /* Combined's colour */
+}
+
 select,
 button {
   font: inherit;

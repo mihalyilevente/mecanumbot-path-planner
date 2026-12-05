@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from mecanumbot_planner_ui.planner_catalog import planner_list
+from mecanumbot_planner_ui.planner_catalog import parse_weights, planner_list
 
 try:
     from flask import Flask, jsonify, render_template, request
@@ -44,6 +44,20 @@ def create_app(bridge: Any) -> Any:
     @app.get('/api/planners')
     def api_planners():
         return jsonify({'planners': planner_list()})
+
+    @app.get('/api/weights')
+    def api_weights():
+        result = bridge.get_weights()
+        return jsonify(result), 200 if result.get('ok') else 503
+
+    @app.post('/api/weights')
+    def api_set_weights():
+        try:
+            weights = parse_weights(request.get_json(silent=True) or {})
+        except ValueError as exc:
+            return jsonify({'ok': False, 'error': str(exc)}), 400
+        result = bridge.set_weights(weights)
+        return jsonify(result), 200 if result.get('ok') else 503
 
     @app.get('/api/scenarios')
     def api_scenarios():

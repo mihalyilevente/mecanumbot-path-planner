@@ -20,3 +20,6 @@ planner_ui:
     # Set a name (for example AI_dept) if map_server's file has another name.
     map_name: "auto"
     map_server_node: "map_server"
+    # The Combined sliders set Combined.safety_preference and
+    # Combined.smoothness_preference on this node.
+    planner_server_node: "planner_server"

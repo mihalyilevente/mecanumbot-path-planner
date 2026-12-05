@@ -180,8 +180,9 @@ ros2 launch mecanumbot_planner_ui ui.launch.py
 ```
 
 Open <http://localhost:8090> on the host. Pick a criterion (Shortest, Safest,
-Smoothest, Combined, or NavFn), set a goal by clicking the map (drag to set
-heading) or by loading a scenario pair, then **Drive**. **Compare all** draws
+Smoothest or Combined; for Combined, set its Safety and Smoothness weights with
+the sliders), set a goal by clicking the map (drag to set heading) or by
+loading a route, then **Drive**. **Compare all** draws
 one coloured path per planner without moving the robot. **Cancel** aborts an
 active NavigateToPose goal.
 
