@@ -13,7 +13,8 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from nav2_msgs.action import ComputePathToPose, NavigateToPose
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
-from rcl_interfaces.srv import GetParameters
+from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+from rcl_interfaces.srv import GetParameters, SetParametersAtomically
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -23,8 +24,11 @@ import tf2_ros
 
 from mecanumbot_planner_ui.planner_catalog import (
     PLANNER_IDS,
+    WEIGHT_NAMES,
+    WEIGHTED_PLANNER,
     behavior_tree_path,
     planner_list,
+    weight_parameter,
 )
 from mecanumbot_planner_ui.pose_math import (
     downsample_path,
@@ -72,6 +76,8 @@ class RosBridge(Node):
         # taken as the running map's name.
         self.declare_parameter('map_name', 'auto')
         self.declare_parameter('map_server_node', 'map_server')
+        # Holds the Combined weights as <planner>.<weight>_preference parameters.
+        self.declare_parameter('planner_server_node', 'planner_server')
 
         self.host = self.get_parameter('host').get_parameter_value().string_value
         self.port = int(self.get_parameter('port').value)
@@ -92,6 +98,14 @@ class RosBridge(Node):
             GetParameters, f'{map_server}/get_parameters', callback_group=self._cb_group)
         self._map_name: Optional[str] = None
         self._map_name_checked = 0.0
+
+        planner_server = self.get_parameter(
+            'planner_server_node').get_parameter_value().string_value
+        self._planner_get_params = self.create_client(
+            GetParameters, f'{planner_server}/get_parameters', callback_group=self._cb_group)
+        self._planner_set_params = self.create_client(
+            SetParametersAtomically, f'{planner_server}/set_parameters_atomically',
+            callback_group=self._cb_group)
 
         map_qos = QoSProfile(
             depth=1,
@@ -518,6 +532,44 @@ class RosBridge(Node):
         with self._lock:
             self._map_name = name
         return name
+
+    def get_weights(self) -> Dict[str, Any]:
+        """Current Combined weights, read from planner_server."""
+        if not self._planner_get_params.wait_for_service(timeout_sec=1.0):
+            return {'ok': False, 'error': 'planner_server is not available'}
+        request = GetParameters.Request()
+        request.names = [weight_parameter(name) for name in WEIGHT_NAMES]
+        future = self._planner_get_params.call_async(request)
+        if not self._wait_future(future, 2.0) or future.result() is None:
+            return {'ok': False, 'error': 'planner_server did not answer'}
+        values = future.result().values
+        if len(values) != len(WEIGHT_NAMES) or any(
+                v.type != ParameterType.PARAMETER_DOUBLE for v in values):
+            return {'ok': False, 'error': f'planner_server has no {WEIGHTED_PLANNER} weights'}
+        weights = {name: v.double_value for name, v in zip(WEIGHT_NAMES, values)}
+        return {'ok': True, 'planner_id': WEIGHTED_PLANNER, **weights}
+
+    def set_weights(self, weights: Dict[str, float]) -> Dict[str, Any]:
+        """Set both Combined weights at once; the next Combined plan uses them."""
+        if not self._planner_set_params.wait_for_service(timeout_sec=1.0):
+            return {'ok': False, 'error': 'planner_server is not available'}
+        request = SetParametersAtomically.Request()
+        for name in WEIGHT_NAMES:
+            request.parameters.append(Parameter(
+                name=weight_parameter(name),
+                value=ParameterValue(
+                    type=ParameterType.PARAMETER_DOUBLE, double_value=float(weights[name])),
+            ))
+        future = self._planner_set_params.call_async(request)
+        if not self._wait_future(future, 2.0) or future.result() is None:
+            return {'ok': False, 'error': 'planner_server did not answer'}
+        result = future.result().result
+        if not result.successful:
+            return {'ok': False, 'error': result.reason or 'planner_server refused the weights'}
+        with self._lock:
+            # The drawn Combined line was planned with the old weights.
+            self._compare_paths.pop(WEIGHTED_PLANNER, None)
+        return {'ok': True, 'planner_id': WEIGHTED_PLANNER, **weights}
 
     def route_sets(self) -> Dict[str, Any]:
         """Route sets for the running map; see scenario_catalog.route_sets_for_map."""

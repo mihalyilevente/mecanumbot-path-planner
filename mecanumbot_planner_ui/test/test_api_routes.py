@@ -17,6 +17,19 @@ class FakeBridge:
         self._goal = None
         self.initial_pose = None
         self.map_version_asked = None
+        self.weights = {'safety': 1.0, 'smoothness': 1.0}
+        self.planner_server_up = True
+
+    def get_weights(self):
+        if not self.planner_server_up:
+            return {'ok': False, 'error': 'planner_server is not available'}
+        return {'ok': True, 'planner_id': 'Combined', **self.weights}
+
+    def set_weights(self, weights):
+        if not self.planner_server_up:
+            return {'ok': False, 'error': 'planner_server is not available'}
+        self.weights = dict(weights)
+        return {'ok': True, 'planner_id': 'Combined', **self.weights}
 
     def status(self):
         return {
@@ -94,9 +107,36 @@ def client(bridge):
 
 
 def test_index_and_planners(client):
-    assert client.get('/').status_code == 200
+    page = client.get('/')
+    assert page.status_code == 200
+    assert b'id="weight-safety"' in page.data
     data = client.get('/api/planners').get_json()
-    assert len(data['planners']) == 5
+    assert [p['id'] for p in data['planners']] == [
+        'Shortest', 'Safest', 'Smoothest', 'Combined']
+
+
+def test_weights_read_and_set(client, bridge):
+    assert client.get('/api/weights').get_json() == {
+        'ok': True, 'planner_id': 'Combined', 'safety': 1.0, 'smoothness': 1.0}
+    result = client.post('/api/weights', json={'safety': 0.3, 'smoothness': 0.0})
+    assert result.status_code == 200
+    assert bridge.weights == {'safety': 0.3, 'smoothness': 0.0}
+
+
+def test_weights_rejects_bad_values_before_the_bridge(client, bridge):
+    for body in ({'safety': 2.0, 'smoothness': 0.5}, {'safety': 0.5}, {}):
+        response = client.post('/api/weights', json=body)
+        assert response.status_code == 400
+        assert not response.get_json()['ok']
+    assert bridge.weights == {'safety': 1.0, 'smoothness': 1.0}
+
+
+def test_weights_when_planner_server_is_down(client, bridge):
+    bridge.planner_server_up = False
+    assert client.get('/api/weights').status_code == 503
+    response = client.post('/api/weights', json={'safety': 0.5, 'smoothness': 0.5})
+    assert response.status_code == 503
+    assert 'not available' in response.get_json()['error']
 
 
 def test_select_goal_drive_cancel(client):

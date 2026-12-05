@@ -18,7 +18,8 @@ Open <http://localhost:8090>.
 
 | Control | Behaviour |
 | --- | --- |
-| Criteria radios | Shortest / Safest / Smoothest / Combined / NavFn |
+| Criteria radios | Shortest / Safest / Smoothest / Combined (our four planners; Nav2's NavFn is not offered) |
+| Combined weights | Safety and Smoothness sliders, 0 to 1. On release they set `Combined.safety_preference` / `Combined.smoothness_preference` on `planner_server`; the next Combined plan uses them. Path length always counts; both 0 gives the Shortest path |
 | Map click-drag | Sets goal pose (press = position, drag = yaw) |
 | Set initial pose | Next click-drag publishes `/initialpose` for AMCL instead of a goal |
 | Route set + Route + Load | Fills start/goal from `mecanumbot_sim_env` scenario YAML. Only the sets made for the running map are offered (see below). Load does not move the robot |
@@ -26,8 +27,17 @@ Open <http://localhost:8090>.
 | Drive | `NavigateToPose` with `navigate_to_pose_<planner>.xml` |
 | Cancel | Cancels the active NavigateToPose goal |
 
-Harness colours: Shortest blue, Safest green, Smoothest red, Combined purple,
-NavFn orange.
+Harness colours: Shortest blue, Safest green, Smoothest red, Combined purple.
+
+The weights live on `planner_server`, not in the UI: a new Nav2 launch starts
+again from the values in `nav2_params.yaml` (both `1.0`), and the sliders
+reload them. With a smoothness weight above 0, Combined searches with the
+travel direction in each cell, so it plans much slower than the others (up to
+about 1 s per plan on `AI_dept` on a desktop PC).
+
+NavFn still runs in `planner_server` and stays the baseline in
+`plan_scenarios`, `drive_scenarios` and `mecanumbot_eval`; it is only hidden
+from the UI.
 
 ## Parameters
 
@@ -47,6 +57,7 @@ Defaults are in `config/ui_params.yaml` (Docker sim / `localization:=none`):
 | `behavior_trees_dir` / `scenarios_dir` | `mecanumbot_sim_env` share paths |
 | `map_name` | `auto`: the running map's name, from `map_server`'s `yaml_filename` (also a launch argument) |
 | `map_server_node` | `map_server` |
+| `planner_server_node` | `planner_server` (holds the Combined weights) |
 
 The UI can't switch the map: the map, Gazebo's walls and the robot's pose all
 come from the simulation or robot launch. It offers only the route sets whose

@@ -93,6 +93,70 @@ TEST_F(PluginLoading, AllModesPlanAndValidateConfiguration)
   EXPECT_EQ(costmap->cleanup().label(), "unconfigured");
 }
 
+TEST_F(PluginLoading, PreferencesUpdateWhileActive)
+{
+  pluginlib::ClassLoader<nav2_core::GlobalPlanner> loader(
+    "nav2_core", "nav2_core::GlobalPlanner");
+  auto planner = loader.createSharedInstance("mecanumbot_path_planner/AStarPlanner");
+  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("preference_update_test");
+  auto tf = std::make_shared<tf2_ros::Buffer>(node->get_clock());
+  auto costmap = std::make_shared<nav2_costmap_2d::Costmap2DROS>("preference_costmap");
+  ASSERT_TRUE(costmap->set_parameter(
+    rclcpp::Parameter("plugins", std::vector<std::string>{})).successful);
+  ASSERT_EQ(costmap->configure().label(), "inactive");
+  auto * map = costmap->getCostmap();
+  map->resizeMap(9, 5, 1.0, 0.0, 0.0);
+  map->resetMap(0, 0, 9, 5);
+  for (unsigned int x = 1; x < 8; ++x) {map->setCost(x, 2, 220);}
+  node->declare_parameter("Combined.optimization_mode", std::string("combined"));
+  planner->configure(node, "Combined", tf, costmap);
+  planner->activate();
+
+  geometry_msgs::msg::PoseStamped start;
+  start.header.frame_id = "map";
+  start.pose.position.x = 0.5;
+  start.pose.position.y = 2.5;
+  start.pose.orientation.w = 1.0;
+  auto goal = start;
+  goal.pose.position.x = 8.5;
+  const auto detours = [&]() {
+      bool detour = false;
+      for (const auto & p : planner->createPlan(start, goal).poses) {
+        detour |= p.pose.position.y != 2.5;
+      }
+      return detour;
+    };
+
+  EXPECT_TRUE(detours());  // Default weights avoid the costly row.
+  ASSERT_TRUE(node->set_parameters_atomically({
+    rclcpp::Parameter("Combined.safety_preference", 0.0),
+    rclcpp::Parameter("Combined.smoothness_preference", 0.0)}).successful);
+  EXPECT_FALSE(detours());  // Both zero: the shortest route through the row.
+
+  // Invalid values are refused and the planner keeps its weights.
+  EXPECT_FALSE(node->set_parameter(
+    rclcpp::Parameter("Combined.safety_preference", 1.5)).successful);
+  EXPECT_FALSE(node->set_parameter(
+    rclcpp::Parameter("Combined.smoothness_preference", -0.1)).successful);
+  EXPECT_DOUBLE_EQ(node->get_parameter("Combined.safety_preference").as_double(), 0.0);
+  EXPECT_FALSE(detours());
+
+  // Other parameters on the same node are not affected.
+  node->declare_parameter("unrelated", 1.0);
+  EXPECT_TRUE(node->set_parameter(rclcpp::Parameter("unrelated", 5.0)).successful);
+
+  ASSERT_TRUE(node->set_parameter(
+    rclcpp::Parameter("Combined.safety_preference", 1.0)).successful);
+  EXPECT_TRUE(detours());
+
+  // After cleanup the planner no longer checks the values.
+  planner->deactivate();
+  planner->cleanup();
+  EXPECT_TRUE(node->set_parameter(
+    rclcpp::Parameter("Combined.safety_preference", -1.0)).successful);
+  EXPECT_EQ(costmap->cleanup().label(), "unconfigured");
+}
+
 TEST_F(PluginLoading, ShortestUsesCostmapAndRespectsUnknownParameterWithoutModifyingMap)
 {
   pluginlib::ClassLoader<nav2_core::GlobalPlanner> loader(

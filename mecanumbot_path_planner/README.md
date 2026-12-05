@@ -13,9 +13,13 @@ The pluginlib lookup name is `mecanumbot_path_planner/AStarPlanner`.
 
 `<planner_id>.optimization_mode` accepts `shortest` (default), `safest`,
 `smoothest`, or `combined`. Invalid values fail configuration. `<planner_id>.allow_unknown`
-defaults to `false`. Parameters are read at configuration time. To change them,
-deactivate and clean up Planner Server, set its parameter, then configure and
-activate again. Dynamic parameter updates are not implemented.
+defaults to `false`. `<planner_id>.safety_preference` and
+`<planner_id>.smoothness_preference` can be changed while Planner Server runs,
+for example `ros2 param set /planner_server Combined.safety_preference 0.4`;
+the next plan uses them. Values outside `[0, 1]` are refused. The planner UI's
+Combined sliders use this. `optimization_mode` and `allow_unknown` are read at
+configuration time only: to change them, deactivate and clean up Planner
+Server, set the parameter, then configure and activate again.
 
 ## Criteria definitions
 

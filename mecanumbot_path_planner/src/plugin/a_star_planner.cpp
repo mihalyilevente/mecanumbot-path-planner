@@ -75,7 +75,14 @@ void AStarPlanner::configure(
   name_ = std::move(name);
   tf_ = std::move(tf);
   costmap_ros_ = std::move(costmap_ros);
-  options_ = options;
+  {
+    std::lock_guard<std::mutex> lock(options_mutex_);
+    options_ = options;
+  }
+  parameters_handle_ = node->add_on_set_parameters_callback(
+    [this](const std::vector<rclcpp::Parameter> & parameters) {
+      return onParametersSet(parameters);
+    });
   configured_ = true;
   active_ = false;
   RCLCPP_INFO(
@@ -87,11 +94,61 @@ void AStarPlanner::cleanup()
 {
   active_ = false;
   configured_ = false;
+  if (parameters_handle_) {
+    if (auto node = node_.lock()) {
+      node->remove_on_set_parameters_callback(parameters_handle_.get());
+    }
+    parameters_handle_.reset();
+  }
   costmap_ros_.reset();
   tf_.reset();
   node_.reset();
   name_.clear();
+  std::lock_guard<std::mutex> lock(options_mutex_);
   options_ = PlannerOptions{};
+}
+
+rcl_interfaces::msg::SetParametersResult AStarPlanner::onParametersSet(
+  const std::vector<rclcpp::Parameter> & parameters)
+{
+  rcl_interfaces::msg::SetParametersResult result;
+  result.successful = true;
+  std::lock_guard<std::mutex> lock(options_mutex_);
+  auto updated = options_;
+  for (const auto & parameter : parameters) {
+    double * target = nullptr;
+    if (parameter.get_name() == name_ + ".safety_preference") {
+      target = &updated.safety_preference;
+    } else if (parameter.get_name() == name_ + ".smoothness_preference") {
+      target = &updated.smoothness_preference;
+    } else {
+      continue;  // Another planner's or the server's parameter.
+    }
+    if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE) {
+      result.successful = false;
+      result.reason = parameter.get_name() + " must be a double";
+      return result;
+    }
+    *target = parameter.as_double();
+  }
+  try {
+    validatePlannerOptions(updated);
+  } catch (const std::invalid_argument & error) {
+    result.successful = false;
+    result.reason = error.what();
+    return result;
+  }
+  // Humble has no post-set callback: if another callback rejects this same
+  // request, the planner keeps the new values. Only these two parameters are
+  // affected, and they are validated above.
+  options_ = updated;
+  return result;
+}
+
+PlannerOptions AStarPlanner::currentOptions() const
+{
+  std::lock_guard<std::mutex> lock(options_mutex_);
+  return options_;
 }
 
 void AStarPlanner::activate()
@@ -118,7 +175,7 @@ nav_msgs::msg::Path AStarPlanner::createPlan(
   const auto snapshot = snapshotCostmap(costmap_ros_);
   return createGridPath(
     snapshot, costmap_ros_->getGlobalFrameID(), node->now(),
-    start, goal, options_);
+    start, goal, currentOptions());
 }
 
 }  // namespace mecanumbot_path_planner
